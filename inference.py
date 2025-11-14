@@ -22,6 +22,28 @@ class FastChunkedPatchLoader:
     def __init__(self, chunk_dir):
         self.chunk_dir = chunk_dir
         metadata_path = os.path.join(chunk_dir, "metadata.npy")
+        # If the expected metadata file is missing, try common alternative folders
+        if not os.path.exists(metadata_path):
+            alt_dirs = ["patch_chunks", "patch_chunks_final", "patch_chunks/", "patch_chunks_final/"]
+            found = False
+            for alt in alt_dirs:
+                alt_path = os.path.join(alt, "metadata.npy")
+                if os.path.exists(alt_path):
+                    metadata_path = alt_path
+                    self.chunk_dir = os.path.dirname(alt_path)
+                    found = True
+                    break
+            if not found:
+                # provide helpful error listing existing candidate directories
+                existing = [d for d in os.listdir('.') if os.path.isdir(d)]
+                raise FileNotFoundError(
+                    f"metadata.npy not found in '{chunk_dir}' or known alternatives.\n"
+                    f"Searched paths: {os.path.join(chunk_dir,'metadata.npy')}, "
+                    f"and {', '.join([os.path.join(d,'metadata.npy') for d in alt_dirs])}.\n"
+                    f"Existing top-level directories: {existing}\n"
+                    "Please run the chunk creation script (create_chunks.py / create_chunks_patches.py) "
+                    "or pass the correct --chunk_dir to run_inference()."
+                )
         self.metadata = np.load(metadata_path, allow_pickle=True).item()
         self.patches_per_chunk = self.metadata['patches_per_chunk']
 
@@ -165,8 +187,11 @@ def run_inference(chunk_dir="patch_chunks_final", model_path="best_model_full.pt
     # -------------------------
     himachal = gpd.read_file(himachal_geojson).to_crs(epsg=4326)
     # reference raster to get transform
-    data_dir = "downloaded_weeks"
-    ref_file = sorted([f for f in os.listdir(data_dir) if f.endswith(".tif")])[0]
+    data_dir = "images"
+    tif_files = sorted([f for f in os.listdir(data_dir) if f.endswith(".tif")])
+    if not tif_files:
+        raise FileNotFoundError(f"No .tif files found in '{data_dir}' directory")
+    ref_file = tif_files[0]
     with rasterio.open(os.path.join(data_dir, ref_file)) as src:
         transform = src.transform
         raster_crs = src.crs
@@ -193,18 +218,23 @@ def run_inference(chunk_dir="patch_chunks_final", model_path="best_model_full.pt
     print(f"🎉 Probability heatmap saved as {output_path}!")
 
     # -------------------------
-    # Save PNG for visualization
+    # Save PNG for visualization (downsampled to avoid memory issues)
     # -------------------------
-    plt.figure(figsize=(10,10))
-    min_val, max_val = np.min(heatmap), np.max(heatmap)
-    plt.imshow((heatmap - min_val) / (max_val - min_val), cmap='hot')
-    plt.colorbar(label="Normalized Risk")
-
-    plt.title("Himachal Risk Heatmap")
-    plt.axis("off")
-    plt.savefig("himachal_risk_map.png", dpi=300)
-    plt.show()
-    print("🎉 PNG visualization saved as himachal_risk_map.png")
+    try:
+        # Downsample heatmap 4x to reduce memory footprint
+        downsampled = heatmap[::4, ::4]
+        plt.figure(figsize=(10,10))
+        min_val, max_val = np.min(downsampled), np.max(downsampled)
+        plt.imshow((downsampled - min_val) / (max_val - min_val), cmap='hot')
+        plt.colorbar(label="Normalized Risk")
+        plt.title("Himachal Risk Heatmap (downsampled)")
+        plt.axis("off")
+        plt.savefig("himachal_risk_map.png", dpi=150)
+        plt.close()
+        print("🎉 PNG visualization saved as himachal_risk_map.png (downsampled)")
+    except Exception as e:
+        print(f"⚠️  Could not save PNG visualization (memory issue): {e}")
+        print("✓ GeoTIFF was saved successfully, which is what matters!")
 
 if __name__ == "__main__":
     run_inference()
